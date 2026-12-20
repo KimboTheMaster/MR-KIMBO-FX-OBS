@@ -1,0 +1,32 @@
+// MR. KIMBO FX 0.4.2 - RGB split and lightweight animated glitch.
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float2 texel_size;
+uniform float amount;
+uniform float glitch;
+uniform float speed;
+uniform float elapsed;
+uniform float mix_amount;
+
+sampler_state linear_clamp { Filter=Linear; AddressU=Clamp; AddressV=Clamp; };
+struct VertData { float4 pos: POSITION; float2 uv: TEXCOORD0; };
+VertData VSDefault(VertData v) {
+    VertData o;
+    o.pos = mul(float4(v.pos.xyz, 1.0), ViewProj);
+    o.uv = v.uv;
+    return o;
+}
+float4 PSMain(VertData v): TARGET {
+    float2 uv = v.uv;
+    float4 center = image.Sample(linear_clamp, uv);
+    float band = floor(uv.y * 90.0 + elapsed * speed);
+    float noise = frac(sin(band * 12.9898) * 43758.5453);
+    float jump = step(0.965, noise) * glitch * 10.0;
+    float wave = sin(uv.y * 110.0 + elapsed * speed * 4.0) * glitch * 2.0;
+    float2 shift = float2(texel_size.x * (amount + jump + wave), 0.0);
+    float red = image.Sample(linear_clamp, saturate(uv + shift)).r;
+    float blue = image.Sample(linear_clamp, saturate(uv - shift)).b;
+    float3 split = float3(red, center.g, blue);
+    return float4(lerp(center.rgb, split, mix_amount), center.a);
+}
+technique Draw { pass { vertex_shader=VSDefault(v); pixel_shader=PSMain(v); } }

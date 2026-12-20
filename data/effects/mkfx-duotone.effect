@@ -1,0 +1,17 @@
+// MR. KIMBO FX 0.4.3 - experimental SDR filter
+uniform float4x4 ViewProj; uniform texture2d image;
+uniform float2 texel_size; uniform float p0; uniform float p1;
+uniform float p2; uniform float p3; uniform float elapsed;
+uniform float4 color1; uniform float4 color2;
+sampler_state smp { Filter=Linear; AddressU=Clamp; AddressV=Clamp; };
+struct VertData { float4 pos: POSITION; float2 uv: TEXCOORD0; };
+VertData VSDefault(VertData v) {
+  VertData o; o.pos=mul(float4(v.pos.xyz,1.0),ViewProj); o.uv=v.uv; return o;
+}
+float4 PSMain(VertData v): TARGET {
+float4 c=image.Sample(smp,v.uv);
+float l=saturate((dot(c.rgb,float3(.2126,.7152,.0722))-.5)*p1+.5);
+float3 result=lerp(color1.rgb,color2.rgb,l);
+return float4(lerp(c.rgb,result,saturate(p0)),c.a);
+}
+technique Draw { pass { vertex_shader=VSDefault(v); pixel_shader=PSMain(v); } }

@@ -1,0 +1,20 @@
+// MR. KIMBO FX - SDR correction of straight RGB, followed by premultiplication.
+uniform float4x4 ViewProj; uniform texture2d image;
+uniform float2 texel_size; uniform float p0; uniform float p1;
+uniform float p2; uniform float p3; uniform float elapsed;
+uniform float4 color1; uniform float4 color2;
+sampler_state smp { Filter=Linear; AddressU=Clamp; AddressV=Clamp; };
+struct VertData { float4 pos: POSITION; float2 uv: TEXCOORD0; };
+VertData VSDefault(VertData v) {
+  VertData o; o.pos=mul(float4(v.pos.xyz,1.0),ViewProj); o.uv=v.uv; return o;
+}
+float4 PSMain(VertData v): TARGET {
+float4 c=image.Sample(smp,v.uv);
+float3 straight_rgb=c.rgb/max(c.a,0.00001);
+float l=dot(straight_rgb,float3(.2126,.7152,.0722));
+float3 s=lerp(float3(l,l,l),straight_rgb,p0);
+s=(s-0.5)*p1+0.5+p2;
+s=pow(max(s,0.0),1.0/max(p3,0.1));
+return float4(saturate(s)*c.a,c.a);
+}
+technique Draw { pass { vertex_shader=VSDefault(v); pixel_shader=PSMain(v); } }

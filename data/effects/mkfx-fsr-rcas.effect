@@ -1,0 +1,45 @@
+/* SPDX-License-Identifier: MIT
+ * AMD FidelityFX Super Resolution 1.0 RCAS (32-bit scalar adaptation).
+ * Copyright (c) 2021 Advanced Micro Devices, Inc.
+ * MIT terms: third_party/AMD-FSR1-LICENSE.txt
+ * Run after EASU upscaling, as a separate OBS effect filter.
+ * 5 taps on premultiplied SDR input, preserving original center coverage.
+ */
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float2 input_size;
+uniform float sharpness_stops;
+uniform float protect_alpha;
+sampler_state smp_point { Filter=Point; AddressU=Clamp; AddressV=Clamp; };
+struct VertData { float4 pos: POSITION; float2 uv: TEXCOORD0; };
+VertData VSDefault(VertData v) {
+    VertData o; o.pos=mul(float4(v.pos.xyz,1.0),ViewProj); o.uv=v.uv; return o;
+}
+float4 PSMain(VertData v): TARGET {
+    float2 texel=1.0/input_size;
+    float2 uv=v.uv;
+    float4 b4=image.Sample(smp_point,uv+float2(0,-texel.y));
+    float4 d4=image.Sample(smp_point,uv+float2(-texel.x,0));
+    float4 e=image.Sample(smp_point,uv);
+    float4 f4=image.Sample(smp_point,uv+float2(texel.x,0));
+    float4 h4=image.Sample(smp_point,uv+float2(0,texel.y));
+    /* Avoid amplifying undefined RGB in transparent WebM/PNG borders.
+     * Preserve the center RGBA unchanged whenever the RCAS 5-tap
+     * neighborhood touches alpha. Opaque pixels use original RCAS math. */
+    float alpha_min=min(min(b4.a,d4.a),min(min(e.a,f4.a),h4.a));
+    if(protect_alpha>0.5 && alpha_min<0.999) return e;
+    float3 b=b4.rgb;
+    float3 d=d4.rgb;
+    float3 f=f4.rgb;
+    float3 h=h4.rgb;
+    float3 mn4=min(min(b,d),min(f,h));
+    float3 mx4=max(max(b,d),max(f,h));
+    float3 hitMin=min(mn4,e.rgb)/max(4.0*mx4,float3(1.0e-6,1.0e-6,1.0e-6));
+    float3 hitMax=(1.0-max(mx4,e.rgb))/min(4.0*mn4-4.0,float3(-1.0e-6,-1.0e-6,-1.0e-6));
+    float3 lobes=max(-hitMin,hitMax);
+    float lobe=max(-0.1875,min(max(max(lobes.r,lobes.g),lobes.b),0.0));
+    lobe*=exp2(-sharpness_stops);
+    float3 rgb=(lobe*(b+d+f+h)+e.rgb)/(4.0*lobe+1.0);
+    return float4(clamp(rgb,0.0,e.a),e.a);
+}
+technique Draw { pass { vertex_shader=VSDefault(v); pixel_shader=PSMain(v); } }

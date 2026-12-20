@@ -1,0 +1,14 @@
+TITLE "Swap red and blue"
+LUT_3D_SIZE 2
+DOMAIN_MIN 0.0 0.0 0.0
+DOMAIN_MAX 0.5 1.0 1.0
+
+# Red changes fastest, then green, then blue.
+0 0 0
+0 0 1
+0 1 0
+0 1 1
+1 0 0
+1 0 1
+1 1 0
+1 1 1

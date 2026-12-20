@@ -1,0 +1,166 @@
+// MR. KIMBO FX 0.6.0: five resampling algorithms, including AMD FSR1 EASU.
+// Upscaling output dimensions are handled by the native OBS filter, not this shader.
+// FSR1 EASU adapted under AMD MIT; RCAS is a separate filter. Not NIS.
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float2 input_size;
+uniform float algorithm;
+uniform float protect_alpha;
+sampler_state smp_linear { Filter=Linear; AddressU=Clamp; AddressV=Clamp; };
+sampler_state smp_point { Filter=Point; AddressU=Clamp; AddressV=Clamp; };
+struct VertData { float4 pos: POSITION; float2 uv: TEXCOORD0; };
+VertData VSDefault(VertData v) {
+    VertData o; o.pos=mul(float4(v.pos.xyz,1.0),ViewProj); o.uv=v.uv; return o;
+}
+float cubic_weight(float x) {
+    x=abs(x);
+    if(x<1.0) return (1.5*x-2.5)*x*x+1.0;
+    if(x<2.0) return ((-0.5*x+2.5)*x-4.0)*x+2.0;
+    return 0.0;
+}
+float sinc_weight(float x) {
+    x=abs(x);
+    if(x<0.0001) return 1.0;
+    float t=x*3.141592653589793;
+    return sin(t)/t;
+}
+float lanczos2_weight(float x) {
+    x=abs(x);
+    if(x>=2.0) return 0.0;
+    return sinc_weight(x)*sinc_weight(x*0.5);
+}
+float4 sample_resized(float2 uv, bool use_lanczos) {
+    float2 p=uv*input_size-0.5;
+    float2 origin=floor(p);
+    float2 f=p-origin;
+    float4 sum=float4(0.0,0.0,0.0,0.0);
+    float weight_sum=0.0;
+    // 16 point samples: slower than bilinear; GPU load must be measured.
+    for(int j=-1;j<=2;j++) {
+        float wy=use_lanczos?lanczos2_weight((float)j-f.y):cubic_weight((float)j-f.y);
+        for(int i=-1;i<=2;i++) {
+            float wx=use_lanczos?lanczos2_weight((float)i-f.x):cubic_weight((float)i-f.x);
+            float w=wx*wy;
+            float2 pos=(origin+float2((float)i,(float)j)+0.5)/input_size;
+            sum+=image.Sample(smp_point,saturate(pos))*w;
+            weight_sum+=w;
+        }
+    }
+    float4 filtered=saturate(sum/max(weight_sum,0.00001));
+    return float4(min(filtered.rgb,filtered.a),filtered.a);
+}
+
+/* FSR1 EASU 32-bit scalar port, 12 taps, adapted from AMD ffx_fsr1.h
+ * Copyright (c) 2021 Advanced Micro Devices, Inc.
+ * Licensed under MIT; see third_party/AMD-FSR1-LICENSE.txt.
+ * Pixel-center and texel-clamp sampling replace gather4, with equivalent
+ * EASU direction, anisotropic window, 12-tap weighting and deringing math.
+ * The OBS filter texture stores premultiplied RGBA.
+ */
+float4 fsr_pixel(float2 p) {
+    return image.Sample(smp_point, saturate((p + 0.5) / input_size));
+}
+float fsr_luma(float3 c) { return c.b * 0.5 + c.r * 0.5 + c.g; }
+void fsr_edge(inout float2 dir, inout float edge_len, float weight,
+              float lA, float lB, float lC, float lD, float lE) {
+    float dc = lD-lC, cb=lC-lB;
+    float lenX=max(abs(dc),abs(cb));
+    float dirX=lD-lB;
+    dir.x+=dirX*weight;
+    float sx=saturate(abs(dirX)/max(lenX,1.0e-6));
+    edge_len+=sx*sx*weight;
+    float ec=lE-lC, ca=lC-lA;
+    float lenY=max(abs(ec),abs(ca));
+    float dirY=lE-lA;
+    dir.y+=dirY*weight;
+    float sy=saturate(abs(dirY)/max(lenY,1.0e-6));
+    edge_len+=sy*sy*weight;
+}
+void fsr_tap(inout float3 accum, inout float weight_sum,
+             float2 off, float2 dir, float2 len, float lob, float clp, float3 c) {
+    float2 v=float2(off.x*dir.x+off.y*dir.y,
+                    -off.x*dir.y+off.y*dir.x);
+    v*=len;
+    float d2=min(dot(v,v),clp);
+    float wB=0.4*d2-1.0;
+    float wA=lob*d2-1.0;
+    wB*=wB;
+    wA*=wA;
+    wB=(25.0/16.0)*wB-(25.0/16.0-1.0);
+    float w=wB*wA;
+    accum+=c*w;
+    weight_sum+=w;
+}
+float4 fsr_easu(float2 uv) {
+    float2 pos=uv*input_size-0.5;
+    float2 fp=floor(pos);
+    float2 pp=pos-fp;
+    float4 b=fsr_pixel(fp+float2( 0,-1));
+    float4 c=fsr_pixel(fp+float2( 1,-1));
+    float4 e=fsr_pixel(fp+float2(-1, 0));
+    float4 f=fsr_pixel(fp+float2( 0, 0));
+    float4 g=fsr_pixel(fp+float2( 1, 0));
+    float4 h=fsr_pixel(fp+float2( 2, 0));
+    float4 i=fsr_pixel(fp+float2(-1, 1));
+    float4 j=fsr_pixel(fp+float2( 0, 1));
+    float4 k=fsr_pixel(fp+float2( 1, 1));
+    float4 l=fsr_pixel(fp+float2( 2, 1));
+    float4 n=fsr_pixel(fp+float2( 0, 2));
+    float4 o=fsr_pixel(fp+float2( 1, 2));
+    // Reuse the central taps. Blending RGB and coverage together keeps
+    // transparent edges premultiplied even when their coverage is very low.
+    float4 bilinear=lerp(lerp(f,g,pp.x),lerp(j,k,pp.x),pp.y);
+    float alpha_min=min(min(min(b.a,c.a),min(e.a,f.a)),
+                        min(min(g.a,h.a),min(i.a,j.a)));
+    alpha_min=min(alpha_min,min(min(k.a,l.a),min(n.a,o.a)));
+    if(protect_alpha>0.5 && alpha_min<0.999)
+        return bilinear;
+    float bL=fsr_luma(b.rgb),cL=fsr_luma(c.rgb),eL=fsr_luma(e.rgb);
+    float fL=fsr_luma(f.rgb),gL=fsr_luma(g.rgb),hL=fsr_luma(h.rgb);
+    float iL=fsr_luma(i.rgb),jL=fsr_luma(j.rgb),kL=fsr_luma(k.rgb);
+    float lL=fsr_luma(l.rgb),nL=fsr_luma(n.rgb),oL=fsr_luma(o.rgb);
+    float2 dir=float2(0.0,0.0);
+    float edge_len=0.0;
+    fsr_edge(dir,edge_len,(1.0-pp.x)*(1.0-pp.y),bL,eL,fL,gL,jL);
+    fsr_edge(dir,edge_len,pp.x*(1.0-pp.y),cL,fL,gL,hL,kL);
+    fsr_edge(dir,edge_len,(1.0-pp.x)*pp.y,fL,iL,jL,kL,nL);
+    fsr_edge(dir,edge_len,pp.x*pp.y,gL,jL,kL,lL,oL);
+    float dirR=dot(dir,dir);
+    dir=dirR < (1.0/32768.0) ? float2(1.0,0.0) : dir*rsqrt(dirR);
+    edge_len*=0.5;
+    edge_len*=edge_len;
+    float stretch=dot(dir,dir)/max(max(abs(dir.x),abs(dir.y)),1.0e-6);
+    float2 len2=float2(1.0+(stretch-1.0)*edge_len,1.0-0.5*edge_len);
+    float lob=0.5+((0.25-0.04)-0.5)*edge_len;
+    float clp=1.0/max(lob,1.0e-6);
+    float3 min4=min(min(f.rgb,g.rgb),min(j.rgb,k.rgb));
+    float3 max4=max(max(f.rgb,g.rgb),max(j.rgb,k.rgb));
+    float3 acc=float3(0.0,0.0,0.0);
+    float weight=0.0;
+    fsr_tap(acc,weight,float2( 0,-1)-pp,dir,len2,lob,clp, b.rgb);
+    fsr_tap(acc,weight,float2( 1,-1)-pp,dir,len2,lob,clp, c.rgb);
+    fsr_tap(acc,weight,float2(-1, 1)-pp,dir,len2,lob,clp, i.rgb);
+    fsr_tap(acc,weight,float2( 0, 1)-pp,dir,len2,lob,clp, j.rgb);
+    fsr_tap(acc,weight,float2( 0, 0)-pp,dir,len2,lob,clp, f.rgb);
+    fsr_tap(acc,weight,float2(-1, 0)-pp,dir,len2,lob,clp, e.rgb);
+    fsr_tap(acc,weight,float2( 1, 1)-pp,dir,len2,lob,clp, k.rgb);
+    fsr_tap(acc,weight,float2( 2, 1)-pp,dir,len2,lob,clp, l.rgb);
+    fsr_tap(acc,weight,float2( 2, 0)-pp,dir,len2,lob,clp, h.rgb);
+    fsr_tap(acc,weight,float2( 1, 0)-pp,dir,len2,lob,clp, g.rgb);
+    fsr_tap(acc,weight,float2( 1, 2)-pp,dir,len2,lob,clp, o.rgb);
+    fsr_tap(acc,weight,float2( 0, 2)-pp,dir,len2,lob,clp, n.rgb);
+    float3 rgb=saturate(clamp(acc/max(weight,1.0e-6),min4,max4));
+    return float4(min(rgb,bilinear.a),bilinear.a);
+}
+
+float4 PSMain(VertData v): TARGET {
+    float2 uv=v.uv;
+    if(algorithm<0.5) {
+        float2 nearest=(floor(uv*input_size)+0.5)/input_size;
+        return image.Sample(smp_point,saturate(nearest));
+    }
+    if(algorithm<1.5) return image.Sample(smp_linear,uv);
+    if (algorithm<3.5) return sample_resized(uv,algorithm>=2.5);
+    return fsr_easu(uv);
+}
+technique Draw { pass { vertex_shader=VSDefault(v); pixel_shader=PSMain(v); } }

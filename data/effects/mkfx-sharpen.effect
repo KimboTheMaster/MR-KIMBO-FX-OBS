@@ -1,0 +1,28 @@
+// MR. KIMBO FX 0.4.2 - 5-tap unsharp mask, not FSR/RCAS/NIS.
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float2 texel_size;
+uniform float amount;
+uniform float radius;
+
+sampler_state linear_clamp { Filter=Linear; AddressU=Clamp; AddressV=Clamp; };
+struct VertData { float4 pos: POSITION; float2 uv: TEXCOORD0; };
+VertData VSDefault(VertData v) {
+    VertData o;
+    o.pos = mul(float4(v.pos.xyz, 1.0), ViewProj);
+    o.uv = v.uv;
+    return o;
+}
+float4 PSMain(VertData v): TARGET {
+    float2 uv = v.uv;
+    float2 d = texel_size * radius;
+    float4 center = image.Sample(linear_clamp, uv);
+    float3 neighbors = image.Sample(linear_clamp, uv + float2(d.x, 0.0)).rgb;
+    neighbors += image.Sample(linear_clamp, uv - float2(d.x, 0.0)).rgb;
+    neighbors += image.Sample(linear_clamp, uv + float2(0.0, d.y)).rgb;
+    neighbors += image.Sample(linear_clamp, uv - float2(0.0, d.y)).rgb;
+    float3 edge = center.rgb * 4.0 - neighbors;
+    float3 result = saturate(center.rgb + edge * amount * 0.25);
+    return float4(result, center.a);
+}
+technique Draw { pass { vertex_shader=VSDefault(v); pixel_shader=PSMain(v); } }

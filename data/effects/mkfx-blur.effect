@@ -1,0 +1,40 @@
+// MR. KIMBO FX - one-pass SDR blur. Accumulate premultiplied RGBA together.
+uniform float4x4 ViewProj; uniform texture2d image;
+uniform float2 texel_size; uniform float p0; uniform float p1;
+sampler_state smp { Filter=Linear; AddressU=Clamp; AddressV=Clamp; };
+struct VertData { float4 pos: POSITION; float2 uv: TEXCOORD0; };
+VertData VSDefault(VertData v) {
+  VertData o; o.pos=mul(float4(v.pos.xyz,1.0),ViewProj); o.uv=v.uv; return o;
+}
+float4 axial_samples(float2 uv, float2 d) {
+  return image.Sample(smp,uv+float2(d.x,0)) +
+         image.Sample(smp,uv-float2(d.x,0)) +
+         image.Sample(smp,uv+float2(0,d.y)) +
+         image.Sample(smp,uv-float2(0,d.y));
+}
+float4 diagonal_samples(float2 uv, float2 d) {
+  return image.Sample(smp,uv+d) +
+         image.Sample(smp,uv-d) +
+         image.Sample(smp,uv+float2(d.x,-d.y)) +
+         image.Sample(smp,uv+float2(-d.x,d.y));
+}
+float4 PSMain(VertData v): TARGET {
+  float2 d=texel_size*p0;
+  float4 center=image.Sample(smp,v.uv);
+  float4 blurred=center*0.25+axial_samples(v.uv,d)*0.125+diagonal_samples(v.uv,d)*0.0625;
+  return lerp(center,blurred,saturate(p1));
+}
+float4 PSWide(VertData v): TARGET {
+  float2 outer=texel_size*p0;
+  float2 inner=texel_size*(1.0+p0*0.5);
+  float spread=saturate((p0-2.0)*0.25);
+  float4 center=image.Sample(smp,v.uv);
+  // Start with the same kernel at radius 2 and shift weight into a wider tail.
+  float4 blurred=center*lerp(0.25,0.1875,spread)+
+                 axial_samples(v.uv,inner)*lerp(0.125,0.09375,spread)+
+                 diagonal_samples(v.uv,inner)*lerp(0.0625,0.078125,spread)+
+                 axial_samples(v.uv,outer)*(0.03125*spread);
+  return lerp(center,blurred,saturate(p1));
+}
+technique Draw { pass { vertex_shader=VSDefault(v); pixel_shader=PSMain(v); } }
+technique DrawWide { pass { vertex_shader=VSDefault(v); pixel_shader=PSWide(v); } }

@@ -1,0 +1,29 @@
+// Apply an SDR 3D color lookup table to straight RGB and preserve source alpha.
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture3d lut_texture;
+uniform float3 lut_domain_min;
+uniform float3 lut_domain_range_inv;
+uniform float lut_texel;
+uniform float lut_amount;
+
+sampler_state linear_clamp { Filter=Linear; AddressU=Clamp; AddressV=Clamp; AddressW=Clamp; };
+struct VertData { float4 pos: POSITION; float2 uv: TEXCOORD0; };
+
+VertData VSDefault(VertData v) {
+    VertData o;
+    o.pos = mul(float4(v.pos.xyz, 1.0), ViewProj);
+    o.uv = v.uv;
+    return o;
+}
+
+float4 PSMain(VertData v): TARGET {
+    float4 c = image.Sample(linear_clamp, v.uv);
+    float3 straight_rgb = c.rgb / max(c.a, 0.00001);
+    float3 index = saturate((straight_rgb - lut_domain_min) * lut_domain_range_inv);
+    float3 uvw = index * (1.0 - lut_texel) + 0.5 * lut_texel;
+    float3 graded = lut_texture.Sample(linear_clamp, uvw).rgb;
+    return float4(lerp(c.rgb, graded * c.a, lut_amount), c.a);
+}
+
+technique Draw { pass { vertex_shader=VSDefault(v); pixel_shader=PSMain(v); } }

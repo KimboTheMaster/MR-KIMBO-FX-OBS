@@ -1,0 +1,120 @@
+name: MR KIMBO FX - Windows x64 (DLL + instalador)
+on:
+  push:
+    branches: [main, feature/fx-0.7.1-optimization, feature/fx-0.7.2-visual-quality]
+    paths:
+      - 'src/**'
+      - 'data/**'
+      - 'tests/**'
+      - 'installer/**'
+      - 'scripts/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/build-windows.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'data/**'
+      - 'tests/**'
+      - 'installer/**'
+      - 'scripts/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/build-windows.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Preparar OBS y LLVM
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $deps = "$pwd/.work"
+          New-Item -ItemType Directory -Force $deps | Out-Null
+          function Get-Archive($url, $sha256, $directory) {
+            $archive = Join-Path $deps ($directory + '.zip')
+            curl.exe --fail --silent --show-error --location --retry 3 $url -o $archive
+            if ((Get-FileHash $archive).Hash -ne $sha256) { throw "SHA-256 incorrecto para $directory" }
+            $destination = Join-Path $deps $directory
+            New-Item -ItemType Directory -Force $destination | Out-Null
+            tar.exe -xf $archive -C $destination
+          }
+          git clone --depth 1 --branch 33.0.0 https://github.com/obsproject/obs-studio.git "$deps/obs-sdk"
+          if ((git -C "$deps/obs-sdk" rev-parse HEAD) -ne '72e86655715d9a25d69ce446aa4dd44ba58e10d2') {
+            throw 'El tag de OBS no coincide con el commit esperado'
+          }
+          Get-Archive 'https://github.com/obsproject/obs-studio/releases/download/33.0.0/OBS-Studio-33.0.0-Windows-x64.zip' '3369a3ecd67b5669a8a08d77357f87cc786d1fba42fbbd1054d841a69f6271a7' obs
+          Get-Archive 'https://github.com/mstorsjo/llvm-mingw/releases/download/20260616/llvm-mingw-20260616-ucrt-x86_64.zip' 'b9b68a4d276e16fa25802aaba458e4638f64b3884c290aaccdc2d87083b6ca35' llvm
+      - name: Compilar y ejecutar pruebas
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $cc = (Get-Item '.work/llvm/llvm-mingw-*/bin/clang.exe').FullName
+          $config = @('-S', '.', '-B', 'build_x64', '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
+            "-DCMAKE_C_COMPILER=$cc", '-DCMAKE_C_FLAGS=-Wall -Wextra -Werror',
+            '-DMKFX_OBS_SOURCE_DIR=.work/obs-sdk', '-DMKFX_OBS_ROOT=.work/obs')
+          cmake @config
+          cmake --build build_x64 --parallel
+          ctest --test-dir build_x64 --output-on-failure
+          python tests/fsr-alpha-contract-test.py
+      - name: Generar ZIP e instalador EXE
+        id: package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $inno = "$pwd/.work/innosetup.exe"
+          $url = 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe'
+          curl.exe --fail --silent --show-error --location --retry 3 $url -o $inno
+          if ((Get-FileHash $inno).Hash -ne '9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732') {
+            throw 'SHA-256 incorrecto para Inno Setup'
+          }
+          $innoDir = "$pwd/.work/inno"
+          $argsInno = '/PORTABLE=1','/CURRENTUSER','/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="{0}"' -f $innoDir)
+          $process = Start-Process -FilePath $inno -ArgumentList $argsInno -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode) { throw "Error preparando Inno Setup: $($process.ExitCode)" }
+          ./scripts/package-windows.ps1 -IsccPath "$innoDir/ISCC.exe"
+      - name: Probar instalación silenciosa y respaldo
+        env:
+          MKFX_PACKAGE: ${{ steps.package.outputs.package }}
+          MKFX_SETUP: ${{ steps.package.outputs.setup }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installed = Join-Path $env:ProgramData 'obs-studio/plugins/mr-kimbo-fx'
+          New-Item -ItemType Directory -Force $installed | Out-Null
+          Set-Content -LiteralPath (Join-Path $installed 'previous-version.txt') -Value '0.7.1'
+          $setup = (Resolve-Path $env:MKFX_SETUP).Path
+          $installLog = Join-Path $env:RUNNER_TEMP 'mr-kimbo-fx-install.log'
+          $setupArgs = '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG="{0}"' -f $installLog)
+          $process = Start-Process -FilePath $setup -ArgumentList $setupArgs -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode) {
+            if (Test-Path -LiteralPath $installLog) { Get-Content -LiteralPath $installLog }
+            throw "El instalador devolvió $($process.ExitCode)"
+          }
+          $backups = Join-Path $env:ProgramData 'MR-KIMBO-FX-Backups'
+          if (-not (Get-ChildItem $backups -Recurse -Filter 'previous-version.txt')) {
+            throw 'El instalador no respaldó la versión anterior'
+          }
+          $root = (Resolve-Path $env:MKFX_PACKAGE).Path
+          foreach ($file in Get-ChildItem $root -Recurse -File) {
+            $relative = [IO.Path]::GetRelativePath($root, $file.FullName)
+            if ((Get-FileHash (Join-Path $installed $relative)).Hash -ne (Get-FileHash $file.FullName).Hash) {
+              throw "Archivo instalado distinto: $relative"
+            }
+          }
+      - name: Guardar instalador y ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: MR_KIMBO_FX_${{ steps.package.outputs.version }}_WINDOWS_X64
+          path: |
+            ${{ steps.package.outputs.setup }}
+            ${{ steps.package.outputs.zip }}
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error

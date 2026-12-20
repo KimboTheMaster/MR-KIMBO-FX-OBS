@@ -1,0 +1,21 @@
+// MR. KIMBO FX 0.4.4 - experimental SDR
+uniform float4x4 ViewProj; uniform texture2d image;
+uniform float2 texel_size; uniform float p0; uniform float p1;
+uniform float p2; uniform float p3; uniform float elapsed;
+uniform float4 color1; uniform float4 color2;
+sampler_state smp { Filter=Linear; AddressU=Clamp; AddressV=Clamp; };
+struct VertData { float4 pos: POSITION; float2 uv: TEXCOORD0; };
+VertData VSDefault(VertData v) {
+  VertData o; o.pos=mul(float4(v.pos.xyz,1.0),ViewProj); o.uv=v.uv; return o;
+}
+float4 PSMain(VertData v): TARGET {
+float4 c=image.Sample(smp,v.uv);
+float2 coord=floor(v.uv/texel_size/max(p2,1.0));
+float t=floor(elapsed*max(p1,0.01)*15.0);
+float n1=frac(sin(dot(coord,float2(12.9898,78.233))+t*3.71)*43758.5453)-.5;
+float n2=frac(sin(dot(coord,float2(39.3467,11.135))+t*9.31)*24634.6345)-.5;
+float n3=frac(sin(dot(coord,float2(73.156,52.235))+t*7.13)*35234.3467)-.5;
+float3 n=lerp(float3(n1,n2,n3),float3(n1,n1,n1),step(.5,p3));
+return float4(saturate(c.rgb+n*p0),c.a);
+}
+technique Draw { pass { vertex_shader=VSDefault(v); pixel_shader=PSMain(v); } }

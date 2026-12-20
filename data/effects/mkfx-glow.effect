@@ -1,0 +1,50 @@
+// MR. KIMBO FX - 9-tap bloom with a single sample at zero radius (SDR).
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float2 texel_size;
+uniform float amount;
+uniform float radius;
+uniform float threshold;
+uniform float4 glow_color;
+
+sampler_state linear_clamp { Filter=Linear; AddressU=Clamp; AddressV=Clamp; };
+struct VertData { float4 pos: POSITION; float2 uv: TEXCOORD0; };
+VertData VSDefault(VertData v) {
+    VertData o;
+    o.pos = mul(float4(v.pos.xyz, 1.0), ViewProj);
+    o.uv = v.uv;
+    return o;
+}
+float4 compose_glow(float4 center, float4 blur) {
+    float luminance = dot(blur.rgb, float3(0.2126, 0.7152, 0.0722));
+    float above_threshold = max(luminance - threshold, 0.0);
+    float knee = saturate(above_threshold * 10.0);
+    float bright = saturate(above_threshold * 2.0) * knee * (2.0 - knee);
+    float glow = bright * amount;
+
+    // Spend only the remaining color headroom, measured in premultiplied RGB.
+    float3 headroom = max(center.a - center.rgb, 0.0);
+    float3 lit = center.rgb + headroom * glow_color.rgb * (glow / (1.0 + glow));
+    float halo_alpha = (1.0 - center.a) * saturate(glow * blur.a * 0.35);
+    return float4(lit + halo_alpha * glow_color.rgb, center.a + halo_alpha);
+}
+float4 PSMain(VertData v): TARGET {
+    float2 uv = v.uv;
+    float2 d = texel_size * radius;
+    float4 center = image.Sample(linear_clamp, uv);
+    float4 blur = image.Sample(linear_clamp, uv + float2(d.x, 0.0));
+    blur += image.Sample(linear_clamp, uv - float2(d.x, 0.0));
+    blur += image.Sample(linear_clamp, uv + float2(0.0, d.y));
+    blur += image.Sample(linear_clamp, uv - float2(0.0, d.y));
+    blur += image.Sample(linear_clamp, uv + d);
+    blur += image.Sample(linear_clamp, uv - d);
+    blur += image.Sample(linear_clamp, uv + float2(d.x, -d.y));
+    blur += image.Sample(linear_clamp, uv + float2(-d.x, d.y));
+    return compose_glow(center, blur * 0.125);
+}
+float4 PSCenter(VertData v): TARGET {
+    float4 center = image.Sample(linear_clamp, v.uv);
+    return compose_glow(center, center);
+}
+technique Draw { pass { vertex_shader=VSDefault(v); pixel_shader=PSMain(v); } }
+technique DrawCenter { pass { vertex_shader=VSDefault(v); pixel_shader=PSCenter(v); } }
